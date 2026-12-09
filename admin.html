@@ -16,9 +16,10 @@ btn(c,'Fechar',async()=>{if(!active())return;c.replaceChildren();c.hidden=true;}
 async function auth(){
  mfaClear();const epoch=mfaEpoch;seq++;authorized=false;$('panel').hidden=true;$('content').replaceChildren();$('login').hidden=false;
  const s=check(await db.auth.getSession()).session;if(epoch!==mfaEpoch)return;
- if(!s)return;const adm=check(await db.rpc('eh_admin'))===true;if(epoch!==mfaEpoch)return;
- if(!adm){msg('Esta conta não possui permissão administrativa.');return;}
+ if(!s)return;
  if(!await mfaBeforePanel(epoch)||epoch!==mfaEpoch)return;
+ const adm=check(await db.rpc('eh_admin'))===true;if(epoch!==mfaEpoch)return;
+ if(!adm){msg('Esta conta não possui permissão administrativa.');return;}
  const superAdmin=check(await db.rpc('eh_super_admin'))===true;if(epoch!==mfaEpoch)return;
  authorized=true;$('login').hidden=true;$('panel').hidden=false;for(const b of $('nav').querySelectorAll('button[data-tab=financeiro]'))b.hidden=!superAdmin;if(!superAdmin&&tab==='financeiro')tab='fiscalizacao';$('who').textContent=s.user.email+(superAdmin?' · SUPER ADM':' · Administrador');await load();}
 $('mfaOpen').onclick=async()=>{try{await renderMfaSetup()}catch(e){msg(e.message||String(e))}};
