@@ -53,6 +53,7 @@ async function historicoAuto(c,ticket){const rows=[];for(let offset=0;;offset+=1
 let finTab='controle',finSearch='',finPage=0;
 let finPixAuto=false,finPixBusy=false;
 let finContingenciaBusy=false;
+let finProntidaoBusy=false;
 const finMoney=v=>v==null?'Não integrado':(Number(v)/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
 const finState=v=>v===true?'Ativado':'Desativado';
 const finNames={gratuito:'Gratuito',premium:'Premium',profissional:'Profissional',prata:'Prata',ouro:'Ouro',diamante:'Diamante',administrador:'Cortesia administrativa',credito_plano:'Crédito do plano',promocao:'Promoção',pagamento_confirmado:'Pagamento confirmado'};
@@ -103,12 +104,49 @@ async function renderContingencia(body,ticket){
  if(!r.historico.length)el('p','Nenhuma alteração registrada.',body);
  for(const h of r.historico){const item=el('article',null,body);el('h4',h.pausado===true?'Bloqueio emergencial':h.pausado===false?'Retomada de teste':'Estado não identificado',item);finInfo(item,[['Revisão',h.revisao],['Administrador',h.administrador_id],['Motivo',h.motivo],['Data',fmtDate(h.criado_em)]]);}
 }
+async function renderProntidao(body,ticket){
+ const active=()=>authorized&&tab==='financeiro'&&finTab==='prontidao'&&ticket===seq;
+ const r=await finRpc('admin_prontidao_comercial',{p_limite:50});
+ if(!active())return;
+ const valid=r?.etapa===178&&r.ambiente==='teste'&&r.vendas_reais_autorizadas===false&&r.pix_comercial_autorizado===false&&Number.isSafeInteger(r.total)&&r.total>0&&Number.isSafeInteger(r.aprovados)&&r.aprovados>=0&&Number.isSafeInteger(r.pendentes)&&r.pendentes>=0&&r.aprovados+r.pendentes===r.total&&Array.isArray(r.checklist)&&r.checklist.length===r.total&&r.checklist.every(i=>i&&typeof i.codigo==='string'&&typeof i.titulo==='string'&&['APROVADO','PENDENTE'].includes(i.status))&&new Set(r.checklist.map(i=>i.codigo)).size===r.total&&r.checklist.filter(i=>i.status==='APROVADO').length===r.aprovados&&Array.isArray(r.historico)&&typeof r.pode_solicitar_aprovacao==='boolean'&&r.pode_solicitar_aprovacao===(r.pendentes===0);
+ if(!valid)throw Error('Diagnóstico de prontidão não confirmado. Nenhuma alteração permitida.');
+ const pct=Math.floor(r.aprovados*100/r.total),ready=r.pode_solicitar_aprovacao===true&&r.status==='PRONTO_PARA_SOLICITAR_APROVACAO'&&r.diagnostico?.comercial_fechado===true;
+ el('h3','Central de Prontidão Comercial',body);
+ el('p','AMBIENTE DE TESTE · O checklist e os registros administrativos não autorizam vendas reais, Pix comercial ou liberação de benefícios.',body).className='notice';
+ const summary=el('article',null,body);el('h3',`${r.aprovados} de ${r.total} requisitos aprovados (${pct}%)`,summary);
+ const bar=el('progress',null,summary);bar.max=r.total;bar.value=r.aprovados;bar.setAttribute('aria-label','Requisitos aprovados');bar.style.cssText='width:100%;height:20px;accent-color:#167343';
+ el('span',ready?'Pronto para solicitar revisão final':'Lançamento comercial bloqueado',summary).className='state '+(ready?'verificado':'bloqueado');
+ finInfo(summary,[['Aprovados',r.aprovados],['Pendentes',r.pendentes],['Gerado em',fmtDate(r.gerado_em)],['Vendas reais','Bloqueadas'],['Pix comercial','Bloqueado'],['Ciclos de monitoramento',r.monitor?.ciclos]]);
+ el('h3','Checklist de segurança',body);
+ for(const item of r.checklist){const card=el('article',null,body);el('h4',item.titulo,card);el('span',item.status==='APROVADO'?'Aprovado':'Pendente',card).className='state '+(item.status==='APROVADO'?'verificado':'bloqueado');el('p',`${item.tipo==='AUTOMATICO'?'Verificação automática':'Homologação externa'}${item.critico===true?' · Requisito crítico':''}`,card).className='muted';el('p',String(item.detalhe??''),card);}
+ const controls=el('article',null,body);el('h3','Revisão administrativa',controls);el('p','Registra uma fotografia do checklist atual. A solicitação final somente fica disponível quando o servidor confirmar todos os requisitos.',controls);
+ const actions=el('div',null,controls);actions.className='actions';
+ let reviewButton,approvalButton;
+ const submit=async acao=>{
+  if(!active()||finProntidaoBusy)return;
+  if(acao==='SOLICITAR_APROVACAO'&&!ready)throw Error('Aprovação bloqueada: existem requisitos pendentes.');
+  const input=prompt('Informe o motivo da revisão (5 a 1000 caracteres).');if(input===null)return;const motivo=input.trim();if(motivo.length<5||motivo.length>1000)throw Error('Informe um motivo entre 5 e 1000 caracteres.');
+  if(!confirm(acao==='SOLICITAR_APROVACAO'?'Registrar solicitação de aprovação final? Isto NÃO autoriza vendas reais nem Pix comercial.':'Registrar a revisão do checklist atual? Nenhuma venda será liberada.'))return;
+  if(!active()||finProntidaoBusy)return;
+  finProntidaoBusy=true;reviewButton.disabled=true;approvalButton.disabled=true;
+  try{const out=await finRpc('admin_registrar_revisao_prontidao',{p_acao:acao,p_motivo:motivo});if(out?.resultado!=='REVISAO_REGISTRADA'||!out.id||out.vendas_reais_autorizadas!==false||out.pix_comercial_autorizado!==false)throw Error('Registro não confirmado. Atualize a central antes de repetir.');if(active()){msg('Revisão registrada. Vendas reais e Pix comercial continuam bloqueados.');finProntidaoBusy=false;await load();}}
+  catch(e){if(active()&&e?.code==='P1780'){msg('Solicitação bloqueada pelo servidor: checklist possui pendências.');finProntidaoBusy=false;await load();return;}throw e;}
+  finally{finProntidaoBusy=false;if(active()){reviewButton.disabled=false;approvalButton.disabled=!ready;}}
+ };
+ reviewButton=btn(actions,'REGISTRAR REVISÃO',()=>submit('REGISTRAR_REVISAO'));
+ approvalButton=btn(actions,'SOLICITAR APROVAÇÃO FINAL',()=>submit('SOLICITAR_APROVACAO'),'good');approvalButton.disabled=!ready||finProntidaoBusy;reviewButton.disabled=finProntidaoBusy;
+ if(!ready)el('p','Aprovação final bloqueada pelo checklist. Resolva todas as pendências e atualize esta aba.',controls).className='notice';
+ el('h3','Histórico de homologação · últimos 50 registros',body);
+ if(!r.historico.length)el('p','Nenhuma revisão registrada.',body);
+ for(const h of r.historico){const item=el('article',null,body);el('h4',h.acao==='SOLICITAR_APROVACAO'?'Solicitação de aprovação':'Revisão registrada',item);finInfo(item,[['Data',fmtDate(h.criado_em)],['Administrador',h.administrador_id],['Motivo',h.motivo],['Aprovados',h.aprovados],['Pendentes',h.pendentes],['Situação',h.status],['Vendas reais',h.vendas_reais_autorizadas===false?'Bloqueadas':'Estado não confirmado']]);}
+}
+
 async function financeiro(c,ticket){
  const cfg=await finRpc('admin_controle_contratacoes_marketplace');if(ticket!==seq)return;
  c.replaceChildren();const hero=el('div',null,c);hero.className='fin-hero';el('p','BOM NEGÓCIO NERÓPOLIS · V2.7',hero);el('h2','Central Financeira',hero);el('p','Área exclusiva do SUPER ADM',hero);
  const top=el('div',null,c);top.className='actions';btn(top,'Atualizar',load);el('span',cfg.liberacao_validada?'Validação comercial registrada':'Liberação comercial bloqueada',top).className='state '+(cfg.liberacao_validada?'verificado':'aguardando');
  el('p','Pix comercial indisponível. O monitoramento de testes está na aba Falhas Pix (teste). Os estados abaixo vêm do banco de dados.',c).className='notice';
- const nav=el('div',null,c);nav.className='fin-nav';for(const [k,v] of Object.entries({controle:'Controles',resumo:'Resumo',assinaturas:'Assinaturas',impulsos:'Impulsionamentos',precos:'Preços',cupons:'Cupons',falhas_pix:'Falhas Pix (teste)',contingencia:'Contingência',historico:'Histórico'})){const b=btn(nav,v,async()=>{finTab=k;finPage=0;await load()});b.setAttribute('aria-pressed',String(finTab===k));}
+ const nav=el('div',null,c);nav.className='fin-nav';for(const [k,v] of Object.entries({controle:'Controles',resumo:'Resumo',assinaturas:'Assinaturas',impulsos:'Impulsionamentos',precos:'Preços',cupons:'Cupons',falhas_pix:'Falhas Pix (teste)',contingencia:'Contingência',prontidao:'Prontidão Comercial',historico:'Histórico'})){const b=btn(nav,v,async()=>{finTab=k;finPage=0;await load()});b.setAttribute('aria-pressed',String(finTab===k));}
  const body=el('div',null,c);body.className='fin-body';const limit=30,offset=finPage*limit;
  if(finTab==='controle'){
   el('h3','Disponibilidade comercial',body);
@@ -193,6 +231,7 @@ async function financeiro(c,ticket){
   }
   if(!rows?.length)el('p','Nenhum cupom nesta página.',body);finPagination(body,rows||[],limit);return;
  }
+ if(finTab==='prontidao'){await renderProntidao(body,ticket);return;}
  if(finTab==='contingencia'){await renderContingencia(body,ticket);return;}
  if(finTab==='falhas_pix'){
   el('h3','Central de Falhas Financeiras',body);
@@ -250,5 +289,6 @@ setInterval(()=>{if(finPixAuto&&authorized&&tab==='financeiro'&&finTab==='falhas
 
 auth().catch(e=>msg(e.message));db.auth.onAuthStateChange((event)=>{if(event==='SIGNED_OUT'){seq++;loading=false;authorized=false;$('panel').hidden=true;$('login').hidden=false;$('content').replaceChildren()}});
 </script></html>
+
 
 
