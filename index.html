@@ -227,35 +227,77 @@ async function abrirImpulso(a){
   const saldo=Number(creditos.creditos_disponiveis)||0;
   d.append(el('p',`Você tem ${saldo} créditos Prata disponíveis.`));
   const coupon=caixaBoost();coupon.classList.add('coupon-box');
-  coupon.append(el('strong','🎟 Cupom promocional'),el('p','Resgate um pacote promocional sem gastar seus créditos mensais.','muted'));
-  const form=el('form');form.className='coupon-form';const label=el('label','Código do cupom');const input=el('input');input.type='text';input.maxLength=32;input.autocomplete='off';input.spellcheck=false;input.setAttribute('autocapitalize','characters');input.placeholder='EXEMPLO2026';input.required=true;label.append(input);
-  const redeem=el('button','Resgatar cupom','boost-button');redeem.type='submit';
-  const status=el('p','','muted');status.setAttribute('role','status');const countdown=el('p','','boost-count');
-  form.append(label,redeem);coupon.append(form,status,countdown);d.append(coupon);
-  function controls(){if(!atual())return;const n=Math.max(0,Math.ceil((couponDeadline(owner)-Date.now())/1000));input.disabled=busy||!canCoupon||n>0;redeem.disabled=input.disabled;refresh.disabled=busy;if(creditButton)creditButton.disabled=busy||!canCredit;countdown.textContent=canCoupon&&n>0?'Novas tentativas em '+String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0'):'';if(!canCoupon)status.textContent='Resgate de cupons temporariamente indisponível.';}
+  coupon.append(el('strong','🎟 Cupom promocional'),el('p','Consulte o desconto para este anúncio. Se você já sabe que o cupom é gratuito, pode resgatar sem consultar antes.','muted'));
+  const form=el('form');form.className='coupon-form';
+  const label=el('label','Código do cupom');const input=el('input');input.type='text';input.maxLength=32;input.autocomplete='off';input.spellcheck=false;input.setAttribute('autocapitalize','characters');input.placeholder='EXEMPLO2026';input.required=true;label.append(input);
+  const consult=el('button','Consultar cupom','boost-button');consult.type='submit';
+  const redeem=el('button','Resgatar cupom gratuito','secondary');redeem.type='button';
+  const quote=el('div');quote.setAttribute('aria-live','polite');
+  const status=el('p',canCoupon?'':'Cupons temporariamente indisponíveis.','muted');status.setAttribute('role','status');
+  const countdown=el('p','','boost-count');
+  form.append(label,consult,redeem);coupon.append(form,quote,status,countdown);d.append(coupon);
+  let quoted=null;
+  function controls(){
+   if(!atual())return;
+   const n=Math.max(0,Math.ceil((couponDeadline(owner)-Date.now())/1000));
+   input.disabled=busy||!canCoupon||n>0;consult.disabled=input.disabled;
+   redeem.disabled=input.disabled||Boolean(quoted?.requiresPayment);
+   refresh.disabled=busy;if(creditButton)creditButton.disabled=busy||!canCredit;
+   countdown.textContent=canCoupon&&n>0?'Novas tentativas em '+String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0'):'';
+  }
+  function resetQuote(){quoted=null;quote.replaceChildren();}
+  input.addEventListener('input',()=>{resetQuote();status.textContent='';controls();});
   function success(text){if(!atual())return;fecharDialogo('boostDialog');notice(text);load();}
-  form.onsubmit=async e=>{
-   e.preventDefault();if(!atual()||busy||!canCoupon||couponDeadline(owner)>Date.now())return;
-   const code=input.value.trim().toUpperCase();input.value=code;
-   if(!/^[A-Z0-9_-]{4,32}$/.test(code)){status.textContent='Digite um código válido de 4 a 32 caracteres.';return;}
-   if(!confirm('Resgatar o cupom neste anúncio?'))return;
-   busy=true;status.textContent='Verificando cupom…';controls();
+  function storeLimit(r){
+   if(r?.resultado!=='LIMITE_TENTATIVAS'&&r?.tentativas_restantes!==0)return;
+   const n=Number(r.aguarde_segundos);
+   const deadline=Number.isFinite(n)&&n>0?Date.now()+Math.min(n,900)*1000:Date.parse(r.desbloqueio_em);
+   if(Number.isFinite(deadline)&&deadline>Date.now())rememberCouponDeadline(owner,deadline);
+  }
+  function couponStatus(r,fallback){
+   if(r?.resultado==='SISTEMA_DESATIVADO'){canCoupon=false;status.textContent='Cupons temporariamente indisponíveis. Nenhuma tentativa consumida.';return;}
+   const attempts=Number.isInteger(r?.tentativas_restantes)?` · ${r.tentativas_restantes} tentativas restantes.`:'';
+   status.textContent=(r?.mensagem||fallback)+attempts;
+  }
+  async function useCoupon(action){
+   if(!atual()||busy||!canCoupon||couponDeadline(owner)>Date.now())return;
+   const isRedeem=action==='redeem',code=input.value.trim().toUpperCase();
+   if(quoted?.code!==code)resetQuote();
+   if(isRedeem&&quoted?.requiresPayment)return;
+   input.value=code;
+   if(!/^[A-Z0-9_-]{4,32}$/.test(code)){status.textContent='Digite um código válido de 4 a 32 caracteres.';controls();return;}
+   if(isRedeem&&!confirm('Resgatar o cupom gratuito neste anúncio?'))return;
+   if(!isRedeem)resetQuote();
+   busy=true;status.textContent=isRedeem?'Verificando resgate…':'Consultando desconto…';controls();
    try{
-    if(!await exigirAceiteLegal()||!atual()){if(atual())status.textContent='Resgate não realizado.';return;}
-    const r=check(await db.rpc('resgatar_cupom_marketplace',{p_codigo:code,p_anuncio_id:a.id}));
+    if(!await exigirAceiteLegal()||!atual()){if(atual())status.textContent=isRedeem?'Resgate não realizado.':'Consulta não realizada.';return;}
+    const r=check(await db.rpc(isRedeem?'resgatar_cupom_marketplace':'consultar_cupom_marketplace',{p_codigo:code,p_anuncio_id:a.id}));
     if(!atual())return;
-    if(r?.sucesso===true&&r.resultado==='CUPOM_RESGATADO'){
+    storeLimit(r);
+    if(isRedeem&&r?.sucesso===true&&r.resultado==='CUPOM_RESGATADO'){
      success('Cupom resgatado! Pacote '+(nomesPacotes[r.pacote]||r.pacote||'promocional')+' ativado.');return;
     }
-    if(r?.resultado==='SISTEMA_DESATIVADO'){canCoupon=false;status.textContent='Resgate temporariamente indisponível. Nenhuma tentativa consumida.';return;}
-    if(r?.resultado==='LIMITE_TENTATIVAS'||r?.tentativas_restantes===0){
-     const n=Number(r.aguarde_segundos);const deadline=Number.isFinite(n)&&n>0?Date.now()+Math.min(n,900)*1000:Date.parse(r.desbloqueio_em);
-     if(Number.isFinite(deadline)&&deadline>Date.now())rememberCouponDeadline(owner,deadline);
+    if(!isRedeem&&r?.sucesso===true&&r.resultado==='CUPOM_VALIDO'){
+     const {preco_original_centavos:original,desconto_centavos:discount,valor_final_centavos:final,percentual_desconto:percent}=r;
+     if(r.anuncio_id!==a.id||r.codigo!==code||![original,discount,final,percent].every(Number.isSafeInteger)||original<=0||discount<0||final<0||discount+final!==original||percent<1||percent>100)throw Error('Valores não confirmados pelo servidor.');
+     quoted={code,requiresPayment:r.exige_pagamento!==false||percent!==100||final!==0};
+     quote.append(
+      el('strong',r.nome_pacote||nomesPacotes[r.pacote]||'Pacote promocional'),
+      el('p','Preço original: '+money(original/100)),
+      el('p','Desconto: '+percent+'% ('+money(discount/100)+')'),
+      el('p','Valor final: '+money(final/100)),
+      el('p',quoted.requiresPayment?'Prévia apenas. Pagamento Pix comercial indisponível.':'Consulta concluída. O cupom gratuito ainda não foi resgatado.','muted')
+     );
+     couponStatus(r,'Desconto consultado.');return;
     }
-    status.textContent=(r?.mensagem||'Não foi possível resgatar o cupom.')+(Number.isInteger(r?.tentativas_restantes)?` · ${r.tentativas_restantes} tentativas restantes.`:'');
-   }catch(e){if(atual())status.textContent='Não foi possível confirmar o resgate. Atualize a disponibilidade antes de tentar novamente. '+err(e);}
-   finally{busy=false;controls();}
-  };
+    if(!isRedeem||r?.resultado==='SISTEMA_DESATIVADO')resetQuote();
+    couponStatus(r,isRedeem?'Não foi possível resgatar o cupom.':'Não foi possível consultar o cupom.');
+   }catch(e){
+    if(atual())status.textContent=(isRedeem?'Não foi possível confirmar o resgate. Atualize a disponibilidade antes de tentar novamente. ':'Não foi possível consultar o cupom. ')+err(e);
+   }finally{busy=false;controls();}
+  }
+  form.onsubmit=e=>{e.preventDefault();return useCoupon('consult');};
+  redeem.onclick=()=>useCoupon('redeem');
   for(const p of pacotes){
    const box=caixaBoost();box.append(seloImpulso(p.codigo),el('strong',`${p.total_retornos} retornos · ${p.duracao_dias} dias`),el('div',money(p.preco_centavos/100),'boost-price'),el('p','Primeiro retorno imediato; demais a cada '+p.intervalo_horas+' horas.','muted'));
    if(p.codigo==='prata'&&saldo>0){
