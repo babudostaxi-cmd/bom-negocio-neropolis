@@ -39,6 +39,7 @@ async function historicoAuto(c,ticket){const rows=[];for(let offset=0;;offset+=1
 
 // Central financeira V2.7 — as permissões efetivas são verificadas pelas RPCs.
 let finTab='controle',finSearch='',finPage=0;
+let finPixAuto=false,finPixBusy=false;
 const finMoney=v=>v==null?'Não integrado':(Number(v)/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
 const finState=v=>v===true?'Ativado':'Desativado';
 const finNames={gratuito:'Gratuito',premium:'Premium',profissional:'Profissional',prata:'Prata',ouro:'Ouro',diamante:'Diamante',administrador:'Cortesia administrativa',credito_plano:'Crédito do plano',promocao:'Promoção',pagamento_confirmado:'Pagamento confirmado'};
@@ -57,8 +58,8 @@ async function financeiro(c,ticket){
  const cfg=await finRpc('admin_controle_contratacoes_marketplace');if(ticket!==seq)return;
  c.replaceChildren();const hero=el('div',null,c);hero.className='fin-hero';el('p','BOM NEGÓCIO NERÓPOLIS · V2.7',hero);el('h2','Central Financeira',hero);el('p','Área exclusiva do SUPER ADM',hero);
  const top=el('div',null,c);top.className='actions';btn(top,'Atualizar',load);el('span',cfg.liberacao_validada?'Validação comercial registrada':'Liberação comercial bloqueada',top).className='state '+(cfg.liberacao_validada?'verificado':'aguardando');
- el('p','Pix ainda não integrado. Não há cobranças reais disponíveis. Os estados abaixo vêm do banco de dados.',c).className='notice';
- const nav=el('div',null,c);nav.className='fin-nav';for(const [k,v] of Object.entries({controle:'Controles',resumo:'Resumo',assinaturas:'Assinaturas',impulsos:'Impulsionamentos',precos:'Preços',cupons:'Cupons',historico:'Histórico'})){const b=btn(nav,v,async()=>{finTab=k;finPage=0;await load()});b.setAttribute('aria-pressed',String(finTab===k));}
+ el('p','Pix comercial indisponível. O monitoramento de testes está na aba Falhas Pix (teste). Os estados abaixo vêm do banco de dados.',c).className='notice';
+ const nav=el('div',null,c);nav.className='fin-nav';for(const [k,v] of Object.entries({controle:'Controles',resumo:'Resumo',assinaturas:'Assinaturas',impulsos:'Impulsionamentos',precos:'Preços',cupons:'Cupons',falhas_pix:'Falhas Pix (teste)',historico:'Histórico'})){const b=btn(nav,v,async()=>{finTab=k;finPage=0;await load()});b.setAttribute('aria-pressed',String(finTab===k));}
  const body=el('div',null,c);body.className='fin-body';const limit=30,offset=finPage*limit;
  if(finTab==='controle'){
   el('h3','Disponibilidade comercial',body);
@@ -143,6 +144,49 @@ async function financeiro(c,ticket){
   }
   if(!rows?.length)el('p','Nenhum cupom nesta página.',body);finPagination(body,rows||[],limit);return;
  }
+ if(finTab==='falhas_pix'){
+  el('h3','Central de Falhas Financeiras',body);
+  el('p','Ambiente de testes (sandbox). Nenhuma ação desta central libera vendas reais, cria cobranças comerciais ou concede benefícios.',body).className='notice';
+  const active=()=>authorized&&tab==='financeiro'&&finTab==='falhas_pix'&&ticket===seq;
+  const [r,d]=await Promise.all([finRpc('admin_central_falhas_pix_sandbox',{p_limite:limit,p_deslocamento:offset}),finRpc('admin_diagnostico_lancamento_marketplace')]);
+  if(!active())return;
+  if(r?.ambiente!=='teste'||r.vendas_reais_autorizadas!==false||!Array.isArray(r.registros)||d?.comercial_fechado!==true||d.vendas_reais_autorizadas!==false)throw Error('Não foi possível confirmar o ambiente comercial bloqueado. A central foi interrompida.');
+  const controls=el('div',null,body);controls.className='actions';
+  const autoLabel=el('label','Atualizar automaticamente a cada 30 segundos ',controls);const auto=el('input',null,autoLabel);auto.type='checkbox';auto.checked=finPixAuto;auto.onchange=()=>{finPixAuto=auto.checked;};
+  const guard=el('article',null,body);el('h3','Segurança comercial',guard);
+  finInfo(guard,[['Vendas reais','Bloqueadas'],['Travas validadas',d.travas_lancamento_validadas],['Pedidos reais',d.pedidos_reais],['Reservas reais',d.reservas_reais],['Benefícios reais',d.beneficios_reais],['Pix de teste confirmados',d.pix_sandbox_confirmados],['Permissões pg_net',r.pg_net_privilegios_pendentes===false?'Sem leitura por clientes':r.pg_net_privilegios_pendentes===true?'Revisão necessária':'Não confirmado']]);
+  if(Array.isArray(d.pendencias)&&d.pendencias.length){el('h4','Pendências para lançamento',guard);const ul=el('ul',null,guard);for(const p of d.pendencias)el('li',p,ul);}
+  const mon=el('article',null,body);el('h3','Monitoramento do Pix de teste',mon);const m=r.monitor||{};
+  finInfo(mon,[['Estado',m.estado],['Último ciclo',fmtDate(m.ultimo_ciclo)],['Ciclos',m.ciclos],['Reconciliações',m.reconciliadas],['Consultas enviadas',m.consultas_enviadas],['Erros',m.erros]]);
+  const summary=r.resumo||{};finInfo(mon,[['Pendentes',summary.pendentes],['Enviadas',summary.enviadas],['A repetir',summary.repetir],['Em revisão',summary.revisao],['Concluídas',summary.concluidas]]);
+  const names={pendente:'Pendente',enviada:'Enviada',repetir:'A repetir',revisao:'Em revisão',concluida:'Concluída',CRIAR:'Criar Pix de teste',CONSULTAR:'Consultar Pix de teste'};
+  const label=v=>names[v]||v||'—';
+  for(const f of r.registros){
+   const x=el('article',null,body);el('h3',label(f.operacao)+' · '+label(f.estado),x);
+   finInfo(x,[['Identificador',f.id],['Pacote',finName(f.pacote)],['Valor de teste',finMoney(f.valor_centavos)],['Tentativas',f.tentativas],['Resultado',f.resultado],['Estado do ensaio',label(f.status_ensaio)],['Ordem registrada',f.ordem_registrada===true?'Sim':'Não'],['Próxima consulta',fmtDate(f.proxima_em)],['Atualização',fmtDate(f.atualizado_em)],['Revisões',f.revisoes]]);
+   const details=el('details',null,x);el('summary','Histórico e revisões',details);const hist=el('div',null,details);let page=0,historyToken=0;
+   const showHistory=async()=>{const token=++historyToken;hist.replaceChildren();el('p','Carregando histórico…',hist);try{
+    const h=await finRpc('admin_historico_pix_sandbox',{p_fila:f.id,p_limite:20,p_deslocamento:page*20});
+    if(!active()||token!==historyToken)return;
+    if(h?.ambiente!=='teste'||h.fila_id!==f.id||!Array.isArray(h.tentativas)||!Array.isArray(h.revisoes))throw Error('Histórico não confirmado.');
+    hist.replaceChildren();el('h4','Tentativas de processamento',hist);
+    for(const t of h.tentativas)finInfo(hist,[['Tentativa',t.tentativa],['Envio',fmtDate(t.enviada_em)],['Finalização',fmtDate(t.finalizada_em)],['HTTP',t.http_status],['Resultado',t.resultado]]);
+    if(!h.tentativas.length)el('p','Nenhuma tentativa registrada.',hist);
+    el('h4','Revisões administrativas',hist);for(const v of h.revisoes)finInfo(hist,[['Ação',v.acao],['Motivo',v.motivo],['Administrador',v.administrador_id],['Data',fmtDate(v.criado_em)]]);
+    if(!h.revisoes.length)el('p','Nenhuma revisão nesta página.',hist);
+    const nav=el('div',null,hist);nav.className='actions';const prev=btn(nav,'Anterior',async()=>{page--;await showHistory()});prev.disabled=page===0;el('span','Página '+(page+1),nav);const next=btn(nav,'Próxima',async()=>{page++;await showHistory()});next.disabled=h.revisoes.length<20||page>=500;
+   }catch(e){if(active()&&token===historyToken){hist.replaceChildren();el('p','Não foi possível consultar o histórico: '+(e.message||String(e)),hist);btn(hist,'Tentar novamente',showHistory);}}};
+   details.addEventListener('toggle',()=>{if(details.open)showHistory();});
+   if(f.estado==='revisao'){
+    const actions=el('div',null,x);actions.className='actions';
+    const review=async(action)=>{if(!active()||finPixBusy)return;const reason=prompt('Informe o motivo da revisão (5 a 500 caracteres).');if(reason===null)return;const trimmed=reason.trim();if(trimmed.length<5||trimmed.length>500)throw Error('Informe um motivo entre 5 e 500 caracteres.');if(!confirm(action==='SOLICITAR_CONSULTA'?'Solicitar consulta da ordem de TESTE, sem nova cobrança?':'Registrar revisão administrativa de TESTE?'))return;finPixBusy=true;try{const result=await finRpc('admin_revisar_pix_sandbox',{p_fila:f.id,p_acao:action,p_motivo:trimmed});if(result?.resultado!=='REVISAO_REGISTRADA'||result.beneficio_real!==false||result.limite_tentativas_preservado!==true)throw Error('Revisão não confirmada pelo servidor.');if(active()){msg('Revisão registrada. Nenhum benefício real liberado.');await load();}}finally{finPixBusy=false;}};
+    btn(actions,'Registrar revisão',()=>review('REGISTRAR_REVISAO'));
+    if(f.ordem_registrada===true)btn(actions,'Solicitar consulta de teste',()=>review('SOLICITAR_CONSULTA'));
+   }
+  }
+  if(!r.registros.length)el('p','Nenhum registro nesta página.',body);
+  finPagination(body,r.registros,limit);return;
+ }
  if(finTab==='historico'){
   el('h3','Histórico de alterações comerciais',body);const sources=[['Configurações','marketplace_historico_configuracoes'],['Preços','marketplace_historico_precos'],['Assinaturas','marketplace_historico_assinaturas']];for(const [label,table] of sources){const result=await db.from(table).select('*').order('criado_em',{ascending:false}).order('id',{ascending:false}).range(offset,offset+limit-1);if(ticket!==seq)return;el('h3',label,body);if(result.error){el('p','Não foi possível consultar: '+result.error.message,body);continue;}for(const r of result.data||[]){const a=el('article',null,body);el('h3',r.configuracao||r.codigo||r.acao||label,a);let change=r.configuracao?`${finState(r.valor_anterior)} → ${finState(r.valor_novo)}`:r.tipo?`${finMoney(r.preco_anterior_centavos)} → ${finMoney(r.preco_novo_centavos)}`:`${finName(r.plano_anterior)} → ${finName(r.plano_novo)}`;el('p',change,a);finInfo(a,[['Motivo',r.motivo],['Data',fmtDate(r.criado_em)],['Administrador',r.administrador_id],...(r.usuario_id?[['Usuário',r.usuario_id]]:[])]);}if(!result.data?.length)el('p','Nenhum registro nesta página.',body);}
   const nav=el('div',null,body);nav.className='actions';const prev=btn(nav,'Anterior',async()=>{finPage--;await load()});prev.disabled=finPage===0;el('span',`Página ${finPage+1}`,nav);btn(nav,'Próxima',async()=>{finPage++;await load()});
@@ -152,5 +196,8 @@ async function financeiro(c,ticket){
 // Atualiza somente a central de acompanhamento, sem interromper a revisão de fotos.
 setInterval(()=>{if(authorized&&tab==='verificacao'&&!loading&&!document.hidden)load();},15000);
 
+setInterval(()=>{if(finPixAuto&&authorized&&tab==='financeiro'&&finTab==='falhas_pix'&&!loading&&!finPixBusy&&!document.hidden&&!$('content').querySelector('details[open]')&&!$('content').contains(document.activeElement))load();},30000);
+
 auth().catch(e=>msg(e.message));db.auth.onAuthStateChange((event)=>{if(event==='SIGNED_OUT'){seq++;loading=false;authorized=false;$('panel').hidden=true;$('login').hidden=false;$('content').replaceChildren()}});
 </script></html>
+
