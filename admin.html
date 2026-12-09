@@ -88,8 +88,59 @@ async function financeiro(c,ticket){
   for(const [tipo,rows] of [['plano',cfg.planos],['pacote',cfg.pacotes]]){el('h3',tipo==='plano'?'Planos':'Pacotes Volta ao Topo',body);for(const r of rows||[]){const a=el('article',null,body);el('h3',r.nome,a);finInfo(a,[['Preço atual',finMoney(r.preco_centavos)],['Contratação',r.contratacao_aberta?'Aberta':'Fechada']]);if(r.codigo==='gratuito'){el('p','Plano gratuito protegido.',a);continue;}const price=finField(a,'Novo preço em reais (ex.: 19,90)','text',(Number(r.preco_centavos)/100).toFixed(2).replace('.',','));price.inputMode='decimal';btn(a,'Salvar preço',async()=>{const s=price.value.trim().replace(',','.');if(!/^\d+(\.\d{1,2})?$/.test(s))throw Error('Digite um preço válido com até duas casas decimais.');const n=finInt(Math.round(Number(s)*100),1,2147483647,'Preço');const reason=finReason();if(reason===null||!confirm(`Alterar ${r.nome} para ${finMoney(n)}?`))return;await finMutate('admin_alterar_preco_marketplace',{p_tipo:tipo,p_codigo:r.codigo,p_preco_centavos:n,p_motivo:reason},'Preço atualizado.');});}}return;
  }
  if(finTab==='cupons'){
-  el('h3','Cupons promocionais',body);el('p','Cupons concedem um pacote gratuito, uma vez por conta. Não são descontos percentuais. Novos cupons nascem desativados.',body).className='notice';const a=el('article',null,body);el('h3','Criar cupom',a);const code=finField(a,'Código (4 a 32 letras, números, _ ou -)');const desc=finField(a,'Descrição');const pack=finSelect(a,'Pacote',[['prata','Prata'],['ouro','Ouro'],['diamante','Diamante']]);const count=finField(a,'Limite de utilizações','number','10');const start=finField(a,'Início (horário de Brasília)','datetime-local');const end=finField(a,'Vencimento (horário de Brasília)','datetime-local');const localSP=d=>new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(d).replace(' ','T');start.value=localSP(new Date());end.value=localSP(new Date(Date.now()+7*86400000));btn(a,'Criar cupom desativado',async()=>{const v=code.value.trim().toUpperCase();if(!/^[A-Z0-9_-]{4,32}$/.test(v))throw Error('Código inválido.');const n=finInt(count.value,1,100000,'Limite');if(!desc.value.trim()||!start.value||!end.value||end.value<=start.value)throw Error('Preencha descrição e período válido.');if(!confirm(`Criar o cupom ${v} para ${n} resgate(s)?`))return;await finMutate('admin_criar_cupom_marketplace',{p_codigo:v,p_descricao:desc.value.trim(),p_pacote:pack.value,p_limite:n,p_inicio:start.value+':00-03:00',p_vencimento:end.value+':00-03:00'},'Cupom criado e desativado.');});
-  const rows=await finRpc('admin_listar_cupons_marketplace',{p_limite:limit,p_deslocamento:offset});if(ticket!==seq)return;for(const r of rows||[]){const x=el('article',null,body);el('h3',r.codigo,x);el('p',r.descricao||'',x);finInfo(x,[['Pacote',finName(r.pacote)],['Situação',r.situacao],['Utilizados',r.utilizados],['Disponíveis',r.disponiveis],['Início',fmtDate(r.inicio_em)],['Vencimento',fmtDate(r.vencimento_em)]]);const b=btn(x,r.ativo?'Desativar cupom':'Ativar cupom',async()=>{const reason=finReason();if(reason===null||!confirm(`${r.ativo?'Desativar':'Ativar'} ${r.codigo}?`))return;await finMutate('admin_status_cupom_marketplace',{p_cupom_id:r.cupom_id,p_ativo:!r.ativo,p_motivo:reason},'Situação do cupom atualizada.');},r.ativo?'bad':'good');b.disabled=!r.ativo&&['vencido','esgotado'].includes(r.situacao);}
+  el('h3','Cupons promocionais',body);
+  el('p','Cadastre descontos de 1% a 100%. Novos cupons ficam desativados. Cupons que exigem pagamento não podem ser ativados enquanto as vendas estiverem bloqueadas.',body).className='notice';
+  const a=el('article',null,body);el('h3','Criar cupom',a);
+  const code=finField(a,'Código (4 a 32 letras, números, _ ou -)');
+  const desc=finField(a,'Descrição');desc.maxLength=500;
+  const pack=finSelect(a,'Pacote',[['prata','Prata'],['ouro','Ouro'],['diamante','Diamante']]);
+  const percent=finField(a,'Desconto (%)','number','100');
+  percent.min='1';percent.max='100';percent.step='1';percent.required=true;
+  const count=finField(a,'Limite de utilizações','number','10');
+  const start=finField(a,'Início (horário de Brasília)','datetime-local');
+  const end=finField(a,'Vencimento (horário de Brasília)','datetime-local');
+  const localSP=d=>new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(d).replace(' ','T');
+  start.value=localSP(new Date());end.value=localSP(new Date(Date.now()+7*86400000));
+  const preview=el('div',null,a);preview.setAttribute('aria-live','polite');
+  const updatePreview=()=>{
+   preview.replaceChildren();
+   const price=Number((cfg.pacotes||[]).find(p=>p.codigo===pack.value)?.preco_centavos);
+   const n=percent.valueAsNumber;
+   if(!Number.isInteger(n)||n<1||n>100||!Number.isSafeInteger(price)||price<=0)return;
+   // A prévia usa o mesmo arredondamento em centavos; a confirmação vem do Supabase.
+   const final=n===100?0:Math.max(1,Math.floor((price*(100-n)+50)/100));
+   finInfo(preview,[['Preço original',finMoney(price)],['Desconto',n+'% ('+finMoney(price-final)+')'],['Valor final',finMoney(final)]]);
+  };
+  percent.oninput=pack.onchange=updatePreview;updatePreview();
+  const create=btn(a,'Criar cupom desativado',async()=>{
+   const v=code.value.trim().toUpperCase(),description=desc.value.trim();
+   if(!/^[A-Z0-9_-]{4,32}$/.test(v))throw Error('Código inválido.');
+   const n=finInt(count.value,1,100000,'Limite');
+   const discount=finInt(percent.value,1,100,'Desconto (1% a 100%)');
+   if(description.length<3||!start.value||!end.value||end.value<=start.value||Date.parse(end.value+':00-03:00')<=Date.now())throw Error('Preencha uma descrição de 3 a 500 caracteres e um período válido.');
+   if(!confirm(`Criar o cupom ${v} com ${discount}% de desconto para ${n} resgate(s)?`))return;
+   create.disabled=true;
+   try{
+    const r=await finRpc('admin_criar_cupom_percentual_marketplace',{p_codigo:v,p_descricao:description,p_pacote:pack.value,p_limite:n,p_inicio:start.value+':00-03:00',p_vencimento:end.value+':00-03:00',p_percentual:discount});
+    if(r?.sucesso!==true||r?.ativo!==false)throw Error(r?.mensagem||'Cadastro não confirmado pelo servidor.');
+    if(ticket!==seq)return;
+    msg('Cupom criado e desativado. Preço original: '+finMoney(r.preco_atual_centavos)+' · Desconto: '+finMoney(r.desconto_centavos)+' · Valor final: '+finMoney(r.valor_com_desconto_centavos)+'.');
+    if(authorized&&tab==='financeiro'&&finTab==='cupons'){finPage=0;await load();}
+   }finally{create.disabled=false;}
+  });
+  const rows=await finRpc('admin_listar_cupons_marketplace_v2',{p_limite:limit,p_deslocamento:offset});if(ticket!==seq)return;
+  for(const r of rows||[]){
+   const x=el('article',null,body);el('h3',r.codigo,x);el('p',r.descricao||'',x);
+   const situacao=r.situacao==='aguardando_integracao'?'Aguardando liberação comercial':r.situacao;
+   finInfo(x,[['Pacote',finName(r.pacote)],['Situação',situacao],['Preço original',finMoney(r.preco_atual_centavos)],['Desconto',r.percentual_desconto+'% ('+finMoney(r.desconto_centavos)+')'],['Valor final',finMoney(r.valor_com_desconto_centavos)],['Utilizados',r.utilizados],['Disponíveis',r.disponiveis],['Início',fmtDate(r.inicio_em)],['Vencimento',fmtDate(r.vencimento_em)]]);
+   const activationBlocked=r.exige_pagamento!==false||r.percentual_desconto!==100||['vencido','esgotado'].includes(r.situacao);
+   const b=btn(x,r.ativo?'Desativar cupom':'Ativar cupom',async()=>{
+    if(!r.ativo&&activationBlocked)return;
+    const reason=finReason();if(reason===null||!confirm(`${r.ativo?'Desativar':'Ativar'} ${r.codigo}?`))return;
+    await finMutate('admin_status_cupom_marketplace',{p_cupom_id:r.cupom_id,p_ativo:!r.ativo,p_motivo:reason},'Situação do cupom atualizada.');
+   },r.ativo?'bad':'good');
+   b.disabled=!r.ativo&&activationBlocked;
+  }
   if(!rows?.length)el('p','Nenhum cupom nesta página.',body);finPagination(body,rows||[],limit);return;
  }
  if(finTab==='historico'){
